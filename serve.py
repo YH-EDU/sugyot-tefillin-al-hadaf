@@ -17,7 +17,7 @@ REGISTRY = MATERIALS / "רישום.json"
 PORT = 8877
 SUGYA_LETTERS = {
     "a": "א", "b": "ב", "c": "ג", "d": "ד", "e": "ה", "f": "ו", "g": "ז",
-    "h": "ח", "i": "ט", "j": "י", "k": "יא", "l": "יב", "m": "יג",
+    "h": "ח", "i": "ט", "j": "י", "k": "יא", "mid": "ביניים", "l": "יב", "m": "יג",
 }
 LETTER_TO_ID = {v: k for k, v in SUGYA_LETTERS.items()}
 SAFE_NAME = re.compile(r"[^\w\u0590-\u05FF\-_. ]+", re.UNICODE)
