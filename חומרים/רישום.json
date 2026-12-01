@@ -90,6 +90,21 @@
       "sugya": "k",
       "youtubeId": "",
       "url": ""
+    },
+    {
+      "id": "20261201222100-palimo-comic-student",
+      "name": "קומיקס: פלימו ורבי – דף עבודה",
+      "role": "עזרים",
+      "type": "pages",
+      "pages": [
+        "/חומרים/סוגיא ביניים/עזרים/20261201222100-palimo-comic-student/p01.jpg",
+        "/חומרים/סוגיא ביניים/עזרים/20261201222100-palimo-comic-student/p02.jpg"
+      ],
+      "file": "/חומרים/סוגיא ביניים/עזרים/20261201222100-palimo-comic-student/palimo-comic-student.pdf",
+      "path": "חומרים/סוגיא ביניים/עזרים/20261201222100-palimo-comic-student",
+      "sugya": "mid",
+      "youtubeId": "",
+      "url": ""
     }
   ]
 }
