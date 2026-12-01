@@ -4501,54 +4501,111 @@ function resetToShippedContent() {
     });
   }
 }
+function contentMigrationFlagKey() {
+  return "tefillin-migration-version:" + (currentUsername() || "_guest");
+}
+const CONTENT_MIGRATION_PALIMO = "palimo-mid-v1";
+function sugyaRowsHtml(id) {
+  const s = SUGYOT[id];
+  if (!s || !Array.isArray(s.rows)) return "";
+  return s.rows.map(function (r) { return (r && r.html) || ""; }).join("\n");
+}
+function persistContentMigration(changed) {
+  try {
+    if (changed) saveContentEdits();
+    if (changed || !localStorage.getItem(contentMigrationFlagKey())) {
+      localStorage.setItem(contentMigrationFlagKey(), CONTENT_MIGRATION_PALIMO);
+    }
+  } catch (e) {}
+}
 function loadUserContent() {
   resetToShippedContent();
   try { applyContentSave(JSON.parse(localStorage.getItem(contentKey()) || "null")); } catch (e) {}
-  migrateDafOrderSugyot();
+  const migrated = migrateDafOrderSugyot() | migratePalimoIntermediate();
   migrateSugyaAOpening();
   migrateShiftedSugyaOpenings();
   migrateSugyaDOpening();
   migrateTosafotVekeshartem();
-  migratePalimoIntermediate();
+  persistContentMigration(!!migrated);
 }
 loadUserContent();
 function migrateDafOrderSugyot() {
-  ["h", "i", "l", "m", "mid"].forEach(function (id) {
-    const fresh = DEFAULT_SUGYA_CONTENT[id];
-    if (!fresh || !SUGYOT[id]) return;
-    SUGYOT[id].daf = fresh.daf;
-    SUGYOT[id].subtitle = fresh.subtitle;
-    if (Array.isArray(fresh.rows) && fresh.rows.length) {
-      SUGYOT[id].rows = JSON.parse(JSON.stringify(fresh.rows));
+  let changed = false;
+  const l = SUGYOT.l;
+  const freshL = DEFAULT_SUGYA_CONTENT.l;
+  if (l && freshL && l.subtitle === "לז ע״א: ברייתא · לז ע״ב: אמר מר, שלוש דרשות, אמימר") {
+    l.subtitle = freshL.subtitle;
+    if (freshL.daf) l.daf = freshL.daf;
+    changed = true;
+  }
+  const m = SUGYOT.m;
+  const freshM = DEFAULT_SUGYA_CONTENT.m;
+  const mHtml = sugyaRowsHtml("m");
+  const mOld = !!(m && freshM && (
+    (typeof m.subtitle === "string" && m.subtitle.indexOf("פלימו") !== -1) ||
+    /פְּלֵימוֹ|פלימו|תְּרֵי רֵישֵׁי|תרי רישי|אוֹ קוּם גְּלִי|קום גלי/.test(mHtml)
+  ));
+  if (mOld) {
+    m.subtitle = freshM.subtitle;
+    if (freshM.daf) m.daf = freshM.daf;
+    if (Array.isArray(freshM.rows) && freshM.rows.length) {
+      m.rows = JSON.parse(JSON.stringify(freshM.rows));
     }
-  });
-}
-function migratePalimoIntermediate() {
+    changed = true;
+  }
   if (!SUGYOT.mid && DEFAULT_SUGYA_CONTENT.mid) {
     SUGYOT.mid = JSON.parse(JSON.stringify(DEFAULT_SUGYA_CONTENT.mid));
+    changed = true;
+  } else if (SUGYOT.mid && /class="he-note"|class='he-note'/.test(sugyaRowsHtml("mid"))) {
+    SUGYOT.mid.rows.forEach(function (row) {
+      if (!row || typeof row.html !== "string") return;
+      row.html = row.html.replace(/<span class="he-note">[\s\S]*?<\/span>/g, "")
+        .replace(/<span class='he-note'>[\s\S]*?<\/span>/g, "")
+        .replace(/\s+$/g, "");
+    });
+    changed = true;
   }
-  const mBank = QUESTIONS.m || [];
-  const stale = mBank.some(function (q) {
-    const t = ((q && q.q) || "") + " " + ((q && q.note) || "");
-    return /פלימו|אשמדאי|עשרה סלעים/.test(t);
-  });
-  if (stale && DEFAULT_QUESTIONS.m) {
-    QUESTIONS.m = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS.m));
+  return changed;
+}
+function migratePalimoIntermediate() {
+  let changed = false;
+  if (!SUGYOT.mid && DEFAULT_SUGYA_CONTENT.mid) {
+    SUGYOT.mid = JSON.parse(JSON.stringify(DEFAULT_SUGYA_CONTENT.mid));
+    changed = true;
   }
-  if (DEFAULT_QUESTIONS.mid) {
-    QUESTIONS.mid = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS.mid));
-  }
-  if (DEFAULT_ARAMAIC.mid) {
-    ARAMAIC.mid = JSON.parse(JSON.stringify(DEFAULT_ARAMAIC.mid));
-  }
-  if (DEFAULT_ARAMAIC.m && stale) {
-    ARAMAIC.m = JSON.parse(JSON.stringify(DEFAULT_ARAMAIC.m));
-  }
-  if (typeof MEFARSHIM !== "undefined" && Array.isArray(MEFARSHIM.m)) {
-    MEFARSHIM.m = MEFARSHIM.m.filter(function (item) {
-      return !item || item.dh !== "או קום גלי";
+  function bankLooksPalimo(bank) {
+    return (bank || []).some(function (q) {
+      const t = ((q && q.q) || "") + " " + ((q && q.note) || "") + " " + ((q && q.dh) || "");
+      return /פלימו|אשמדאי|עשרה סלעים/.test(t);
     });
   }
+  const staleM = bankLooksPalimo(QUESTIONS.m) || bankLooksPalimo(ARAMAIC.m);
+  if (staleM && DEFAULT_QUESTIONS.m) {
+    QUESTIONS.m = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS.m));
+    changed = true;
+  }
+  if (staleM && DEFAULT_ARAMAIC.m) {
+    ARAMAIC.m = JSON.parse(JSON.stringify(DEFAULT_ARAMAIC.m));
+    changed = true;
+  }
+  if (!QUESTIONS.mid && DEFAULT_QUESTIONS.mid) {
+    QUESTIONS.mid = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS.mid));
+    changed = true;
+  }
+  if (!ARAMAIC.mid && DEFAULT_ARAMAIC.mid) {
+    ARAMAIC.mid = JSON.parse(JSON.stringify(DEFAULT_ARAMAIC.mid));
+    changed = true;
+  }
+  if (staleM && typeof MEFARSHIM !== "undefined" && Array.isArray(MEFARSHIM.m)) {
+    const next = MEFARSHIM.m.filter(function (item) {
+      return !item || item.dh !== "או קום גלי";
+    });
+    if (next.length !== MEFARSHIM.m.length) {
+      MEFARSHIM.m = next;
+      changed = true;
+    }
+  }
+  return changed;
 }
 function migrateSugyaAOpening() {
   const s = SUGYOT.a;
