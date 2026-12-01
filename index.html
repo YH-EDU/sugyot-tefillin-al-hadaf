@@ -1807,6 +1807,16 @@
       appearance: none; border: 0; background: transparent;
       color: #9a3412; font-size: 1.2rem; cursor: pointer; line-height: 1; padding: 4px 8px;
     }
+
+    .missing-gloss-editor {
+      margin-top: 16px; border: 1px solid #e8d2a8; background: #fff8e8;
+      border-radius: 12px; padding: 12px 14px;
+    }
+    .missing-gloss-editor .missing-title {
+      margin: 0 0 6px; font-weight: 800; color: #7c4a03; font-size: 0.95rem;
+    }
+    .missing-gloss-editor .hint { margin: 0 0 10px; }
+    .missing-gloss-editor .missing-empty { margin: 0; color: #6b6460; font-weight: 600; }
     .editor-details { margin-top: 16px; border-top: 1px dashed #e4dccf; padding-top: 12px; }
     .editor-details summary {
       cursor: pointer; font-weight: 800; color: #6b6460; font-size: 0.9rem;
@@ -4347,7 +4357,8 @@ function saveContentEdits() {
     questions: QUESTIONS,
     aramaic: ARAMAIC,
     mefarshim: typeof MEFARSHIM === "undefined" ? {} : MEFARSHIM,
-    tosafotRows: typeof TOSAFOT_ROWS === "undefined" ? {} : TOSAFOT_ROWS
+    tosafotRows: typeof TOSAFOT_ROWS === "undefined" ? {} : TOSAFOT_ROWS,
+    wordDict: window.TEACHER_WORD_DICT || {}
   }));
 }
 function isLegacyAramaicMatch(q) {
@@ -4431,6 +4442,11 @@ function applyContentSave(data) {
         SUGYOT[id].rows = data.sugyot[id].rows;
       }
     });
+  }
+  if (data.wordDict && typeof data.wordDict === "object") {
+    window.TEACHER_WORD_DICT = Object.assign({}, window.TEACHER_WORD_DICT || {}, data.wordDict);
+    if (typeof saveTeacherWordDict === "function") saveTeacherWordDict();
+    if (typeof invalidateWordDict === "function") invalidateWordDict();
   }
 }
 function migrateShaklaTags(rows) {
@@ -4519,6 +4535,7 @@ function persistContentMigration(changed) {
   } catch (e) {}
 }
 function loadUserContent() {
+  if (typeof loadTeacherWordDict === "function") loadTeacherWordDict();
   resetToShippedContent();
   try { applyContentSave(JSON.parse(localStorage.getItem(contentKey()) || "null")); } catch (e) {}
   const migrated = migrateDafOrderSugyot() | migratePalimoIntermediate();
@@ -6324,8 +6341,7 @@ function okGlossBoundary(text, start, end) {
 // תרגומים שנערכו באתר (data/gloss-overrides.json) — משותפים לכל המשתמשים ולכל הסוגיות.
 window.GLOSS_OVERRIDES = window.GLOSS_OVERRIDES || {};
 function glossFor(tok) {
-  const key = window.TefillinStore ? TefillinStore.glossKey(tok.surface) : "";
-  return (key && window.GLOSS_OVERRIDES[key]) || tok.ctxGloss || "";
+  return (tok && lookupGloss(tok.surface)) || (tok && tok.ctxGloss) || "";
 }
 function tipForParts(tok) {
   const tip = document.createElement("i");
@@ -6344,6 +6360,442 @@ function textNodesIn(box) {
   while (walker.nextNode()) texts.push(walker.currentNode);
   return texts;
 }
+
+// מילון ארמית משותף: נבנה מכל התרגומים הקיימים, וממלא מילים גם בשורות שנערכו
+// אחרי בניית lexicon.js (שמתאימה טוקנים לשורות המקוריות בלבד).
+var WORD_DICT_KEY_BASE = "tefillin-word-dict-v1";
+var PREFIX_HE_MEANING = { "ד": "ש", "ו": "ו", "ב": "ב", "ל": "ל", "כ": "כ", "מ": "מ", "ה": "ה", "ש": "ש" };
+var GLOSS_PREFIX_LETTERS = "ודבכלמשה";
+var ARAMAIC_NAME_SKELETONS = (function () {
+  const names = ["רב","רבי","רבא","שמואל","הונא","חייא","אשי","נחמן","יוחנן","אליעזר","עקיבא","יהודה","מנשיא","אחא","פלימו","אמימר","רבינא","יוסי","נתן","יצחק","יעקב","מנשה","חסדא","ינאי","רמי","חמא","אילעא","אבין","אלעזר","אבא","בידרי","חורם","גלילי","אביי","פפא","כהנא","אמי","מר","שילת","אויא","מנחם","ברבי","רחמנא"];
+  const set = {};
+  names.forEach(function (n) { set[foldFinals(heLettersOf(n))] = true; });
+  return set;
+})();
+window.TEACHER_WORD_DICT = window.TEACHER_WORD_DICT || {};
+window.GLOSS_OVERRIDES = window.GLOSS_OVERRIDES || {};
+var wordDictCache = null;
+var shippedUnglossedCache = null;
+function wordDictStorageKey() {
+  return WORD_DICT_KEY_BASE + ":" + (currentUsername() || "_guest");
+}
+function dictKey(s) {
+  if (window.TefillinStore && TefillinStore.glossKey) return TefillinStore.glossKey(s);
+  return String(s || "").replace(/[^\u05D0-\u05EA ]/g, "").replace(/\s+/g, " ").trim();
+}
+function foldFinals(s) {
+  return String(s || "").replace(/ך/g, "כ").replace(/ם/g, "מ").replace(/ן/g, "נ").replace(/ף/g, "פ").replace(/ץ/g, "צ");
+}
+function dictLookupKey(s) {
+  return foldFinals(dictKey(s));
+}
+function invalidateWordDict() {
+  wordDictCache = null;
+}
+function loadTeacherWordDict() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(wordDictStorageKey()) || "null");
+    const items = raw && raw.items ? raw.items : (raw && typeof raw === "object" ? raw : {});
+    window.TEACHER_WORD_DICT = items || {};
+  } catch (e) {
+    window.TEACHER_WORD_DICT = window.TEACHER_WORD_DICT || {};
+  }
+  invalidateWordDict();
+}
+function saveTeacherWordDict() {
+  try {
+    localStorage.setItem(wordDictStorageKey(), JSON.stringify({ items: window.TEACHER_WORD_DICT || {} }));
+  } catch (e) {}
+}
+function addDictEntry(map, ar, he, prio) {
+  const key = dictLookupKey(ar);
+  he = String(he || "").trim();
+  if (!key || key.replace(/ /g, "").length < 2 || !he) return;
+  const cur = map[key];
+  if (cur && cur.prio > prio) return;
+  if (cur && cur.prio === prio && cur.surface && String(ar).length < cur.surface.length) return;
+  map[key] = { he: he, surface: String(ar).trim(), prio: prio };
+}
+function wordDictionary() {
+  if (wordDictCache) return wordDictCache;
+  const map = {};
+  if (window.LEXICON && window.LEXICON.sugyot) {
+    Object.keys(window.LEXICON.sugyot).forEach(function (id) {
+      const pack = window.LEXICON.sugyot[id];
+      (pack && pack.tokens || []).forEach(function (tok) {
+        if (tok && tok.surface && tok.ctxGloss) addDictEntry(map, tok.surface, tok.ctxGloss, 1);
+      });
+    });
+  }
+  if (typeof LITERAL !== "undefined") {
+    LITERAL.forEach(function (w) { if (w) addDictEntry(map, w.ar, w.he, 2); });
+  }
+  if (typeof ARAMAIC !== "undefined") {
+    Object.keys(ARAMAIC).forEach(function (id) {
+      (ARAMAIC[id] || []).forEach(function (w) { if (w) addDictEntry(map, w.ar, w.he, 2); });
+    });
+  }
+  Object.keys(window.GLOSS_OVERRIDES || {}).forEach(function (k) {
+    addDictEntry(map, k, window.GLOSS_OVERRIDES[k], 3);
+  });
+  Object.keys(window.TEACHER_WORD_DICT || {}).forEach(function (k) {
+    addDictEntry(map, k, window.TEACHER_WORD_DICT[k], 4);
+  });
+  wordDictCache = map;
+  return map;
+}
+function composePrefixedGloss(prefix, he) {
+  const mean = PREFIX_HE_MEANING[prefix] || prefix;
+  he = String(he || "").trim();
+  if (!he) return "";
+  if (mean === "ו") {
+    if (he.charAt(0) === "ו") return he;
+    return "ו" + he;
+  }
+  if (mean === "ש") {
+    if (he.charAt(0) === "ש") return he;
+    return "ש" + he;
+  }
+  if (he.indexOf(mean) === 0) return he;
+  return mean + he;
+}
+function lookupGloss(surface) {
+  const key = dictLookupKey(surface);
+  if (!key) return "";
+  const teacher = window.TEACHER_WORD_DICT || {};
+  const over = window.GLOSS_OVERRIDES || {};
+  if (teacher[key]) return String(teacher[key]).trim();
+  if (teacher[dictKey(surface)]) return String(teacher[dictKey(surface)]).trim();
+  if (over[key]) return String(over[key]).trim();
+  if (over[dictKey(surface)]) return String(over[dictKey(surface)]).trim();
+  const map = wordDictionary();
+  if (map[key]) return map[key].he;
+  const words = key.split(" ").filter(Boolean);
+  if (words.length === 1 && words[0].length >= 3 && GLOSS_PREFIX_LETTERS.indexOf(words[0].charAt(0)) >= 0) {
+    const rest = words[0].slice(1);
+    if (map[rest]) return composePrefixedGloss(words[0].charAt(0), map[rest].he);
+    if (teacher[rest]) return composePrefixedGloss(words[0].charAt(0), teacher[rest]);
+    if (over[rest]) return composePrefixedGloss(words[0].charAt(0), over[rest]);
+  }
+  return "";
+}
+function hebrewSpansIn(text) {
+  const out = [];
+  const re = /[\u0590-\u05FF״׳'"”]+/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const raw = m[0].replace(/^[״'"”]+|[״'"”]+$/g, "");
+    if (heLettersOf(raw).length < 2) continue;
+    const lead = m[0].indexOf(raw);
+    const start = m.index + (lead >= 0 ? lead : 0);
+    out.push({ start: start, end: start + raw.length, raw: raw });
+  }
+  return out;
+}
+function inGershayimQuotes(text, idx) {
+  let open = false;
+  for (let i = 0; i < idx; i++) {
+    const ch = text.charAt(i);
+    if (ch === "״" || ch === "\"" || ch === "“" || ch === "”") open = !open;
+  }
+  return open;
+}
+function dictionaryPairs() {
+  const map = wordDictionary();
+  const out = [];
+  const seen = {};
+  Object.keys(map).forEach(function (k) {
+    const item = map[k];
+    if (!item || !item.he || seen[k]) return;
+    seen[k] = true;
+    out.push({ key: k, he: item.he, surface: item.surface || k, phrase: k.indexOf(" ") >= 0 });
+  });
+  Object.keys(window.TEACHER_WORD_DICT || {}).forEach(function (k) {
+    const key = dictLookupKey(k);
+    if (seen[key] || !window.TEACHER_WORD_DICT[k]) return;
+    seen[key] = true;
+    out.push({ key: key, he: String(window.TEACHER_WORD_DICT[k]).trim(), surface: k, phrase: key.indexOf(" ") >= 0 });
+  });
+  out.sort(function (a, b) { return b.key.length - a.key.length; });
+  return out;
+}
+function applyDictionaryGlosses(host, sid) {
+  if (!host) return;
+  const boxes = host.querySelectorAll(".g-text");
+  boxes.forEach(function (box) {
+    const nodes = textNodesIn(box);
+    nodes.forEach(function (node) {
+      if (!node.parentNode) return;
+      const text = node.nodeValue;
+      const spans = hebrewSpansIn(text);
+      if (!spans.length) return;
+      const hits = [];
+      function consider(start, end, raw) {
+        if (inGershayimQuotes(text, start)) return;
+        const he = lookupGloss(raw);
+        if (!he) return;
+        hits.push({ start: start, end: end, he: he });
+      }
+      for (let i = 0; i < spans.length; i++) {
+        let joined = spans[i].raw;
+        let end = spans[i].end;
+        consider(spans[i].start, spans[i].end, spans[i].raw);
+        for (let n = 1; n <= 2 && i + n < spans.length; n++) {
+          const gap = text.slice(spans[i + n - 1].end, spans[i + n].start);
+          if (!/^\s+$/.test(gap)) break;
+          joined = joined + " " + spans[i + n].raw;
+          end = spans[i + n].end;
+          consider(spans[i].start, end, joined);
+        }
+      }
+      if (!hits.length) return;
+      hits.sort(function (a, b) {
+        if (a.start !== b.start) return a.start - b.start;
+        return (b.end - a.start) - (a.end - a.start);
+      });
+      const kept = [];
+      let cursor = 0;
+      hits.forEach(function (h) {
+        if (h.start < cursor) return;
+        kept.push(h);
+        cursor = h.end;
+      });
+      const frag = document.createDocumentFragment();
+      let i = 0;
+      kept.forEach(function (h) {
+        if (h.start > i) frag.appendChild(document.createTextNode(text.slice(i, h.start)));
+        const wrap = document.createElement("span");
+        wrap.className = "gw";
+        wrap.setAttribute("data-auto-gloss", "1");
+        wrap.appendChild(document.createTextNode(text.slice(h.start, h.end)));
+        const tip = document.createElement("i");
+        tip.textContent = h.he;
+        wrap.appendChild(tip);
+        frag.appendChild(wrap);
+        i = h.end;
+      });
+      if (i < text.length) frag.appendChild(document.createTextNode(text.slice(i)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  });
+}
+function rowPlainText(html) {
+  return String(html || "").replace(/<span class="gloss">[\s\S]*?<\/span>/g, " ").replace(/<[^>]+>/g, " ");
+}
+function syncAramaicFromChangedRows(id) {
+  const s = SUGYOT[id];
+  if (!s || !Array.isArray(s.rows)) return false;
+  const fresh = DEFAULT_SUGYA_CONTENT[id];
+  const list = ensureAramaic(id);
+  const have = {};
+  list.forEach(function (w) {
+    const k = dictLookupKey(w && w.ar);
+    if (k) have[k] = true;
+  });
+  let changed = false;
+  s.rows.forEach(function (row, i) {
+    const def = fresh && fresh.rows && fresh.rows[i];
+    if (def && def.html === row.html) return;
+    const text = rowPlainText(row.html);
+    const spans = hebrewSpansIn(text);
+    for (let i = 0; i < spans.length; i++) {
+      const cands = [spans[i]];
+      let joined = spans[i].raw;
+      let end = spans[i].end;
+      for (let n = 1; n <= 2 && i + n < spans.length; n++) {
+        const gap = text.slice(spans[i + n - 1].end, spans[i + n].start);
+        if (!/^\s+$/.test(gap)) break;
+        joined = joined + " " + spans[i + n].raw;
+        end = spans[i + n].end;
+        cands.push({ raw: joined, start: spans[i].start, end: end });
+      }
+      cands.sort(function (a, b) { return b.raw.length - a.raw.length; });
+      cands.forEach(function (c) {
+        if (inGershayimQuotes(text, c.start)) return;
+        const he = lookupGloss(c.raw);
+        const key = dictLookupKey(c.raw);
+        if (!he || !key || have[key]) return;
+        list.push({ ar: c.raw, he: he });
+        have[key] = true;
+        changed = true;
+      });
+    }
+  });
+  return changed;
+}
+function shippedUnglossedSet() {
+  if (shippedUnglossedCache) return shippedUnglossedCache;
+  const set = {};
+  Object.keys(DEFAULT_SUGYA_CONTENT || {}).forEach(function (id) {
+    const rows = DEFAULT_SUGYA_CONTENT[id] && DEFAULT_SUGYA_CONTENT[id].rows || [];
+    rows.forEach(function (row) {
+      const text = rowPlainText(row.html);
+      hebrewSpansIn(text).forEach(function (sp) {
+        if (lookupGloss(sp.raw)) return;
+        const key = dictLookupKey(sp.raw);
+        if (key) set[key] = true;
+        const letters = key.replace(/ /g, "");
+        if (letters.length >= 3 && GLOSS_PREFIX_LETTERS.indexOf(letters.charAt(0)) >= 0) {
+          set[letters.slice(1)] = true;
+        }
+      });
+    });
+  });
+  shippedUnglossedCache = set;
+  return set;
+}
+function looksAramaicCandidate(skel) {
+  if (!skel || skel.length < 2) return false;
+  if (/יה$|הו$|הן$|נא$|לן$|הי$|ין$|אין$|וה$|כא$|תא$|דא$|מא$|יא$/.test(skel)) return true;
+  if (/^(אי|הא|הכי|הכא|מנל|לית|אית|ההו|ההי)/.test(skel)) return true;
+  if (skel.length >= 4 && /א$/.test(skel)) return true;
+  return false;
+}
+function isAramaicName(skel) {
+  if (!skel) return false;
+  if (ARAMAIC_NAME_SKELETONS[skel]) return true;
+  if (/^(רב|רבי|רבא)$/.test(skel)) return true;
+  return false;
+}
+function unknownAramaicInSugya(id) {
+  const s = SUGYOT[id];
+  if (!s || !Array.isArray(s.rows)) return [];
+  const skip = shippedUnglossedSet();
+  const seen = {};
+  const out = [];
+  s.rows.forEach(function (row) {
+    const text = rowPlainText(row.html);
+    hebrewSpansIn(text).forEach(function (sp) {
+      if (inGershayimQuotes(text, sp.start)) return;
+      if (lookupGloss(sp.raw)) return;
+      const key = dictLookupKey(sp.raw);
+      if (!key || seen[key]) return;
+      if (isAramaicName(key)) return;
+      if (skip[key]) return;
+      const letters = key.replace(/ /g, "");
+      if (letters.length >= 3 && GLOSS_PREFIX_LETTERS.indexOf(letters.charAt(0)) >= 0 && skip[letters.slice(1)]) return;
+      if (!looksAramaicCandidate(letters)) return;
+      seen[key] = true;
+      out.push({ surface: sp.raw, key: key });
+    });
+  });
+  return out;
+}
+function saveTeacherGloss(surface, he) {
+  he = String(he || "").trim();
+  const key = dictKey(surface);
+  const fold = dictLookupKey(surface);
+  if (!fold || !he) return Promise.resolve(false);
+  window.TEACHER_WORD_DICT = window.TEACHER_WORD_DICT || {};
+  window.TEACHER_WORD_DICT[key] = he;
+  if (fold !== key) window.TEACHER_WORD_DICT[fold] = he;
+  window.GLOSS_OVERRIDES = window.GLOSS_OVERRIDES || {};
+  window.GLOSS_OVERRIDES[key] = he;
+  if (fold !== key) window.GLOSS_OVERRIDES[fold] = he;
+  saveTeacherWordDict();
+  invalidateWordDict();
+  shippedUnglossedCache = null;
+  const id = editSugyaId || quizSugya;
+  if (id) {
+    const list = ensureAramaic(id);
+    const exists = list.some(function (w) { return dictLookupKey(w.ar) === fold; });
+    if (!exists) list.push({ ar: surface, he: he });
+  }
+  saveContentEdits();
+  const shared = typeof isAdmin === "function" && isAdmin() && window.TefillinStore && TefillinStore.canSave();
+  const after = function (mode) {
+    if (typeof fillSugyaGemaraDom === "function" && quizSugya) fillSugyaGemaraDom();
+    else if (typeof refreshGlossTips === "function") refreshGlossTips();
+    return mode;
+  };
+  if (shared) {
+    return TefillinStore.saveGlossOverride(surface, he).then(function (items) {
+      window.GLOSS_OVERRIDES = Object.assign({}, items || {}, window.TEACHER_WORD_DICT);
+      return after("shared");
+    }).catch(function () { return after("local"); });
+  }
+  return Promise.resolve(after("local"));
+}
+function renderMissingGlossPanel(host) {
+  if (!host) host = document.getElementById("editorContent");
+  if (!host) return;
+  const existing = host.querySelector(".missing-gloss-editor");
+  if (existing) existing.remove();
+  const id = editSugyaId;
+  if (!id || !SUGYOT[id]) return;
+  const missing = unknownAramaicInSugya(id);
+  const box = document.createElement("div");
+  box.className = "missing-gloss-editor";
+  box.id = "missingGlossBox";
+  const title = document.createElement("p");
+  title.className = "missing-title";
+  title.textContent = "מילים ארמיות חדשות לתרגום";
+  box.appendChild(title);
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = missing.length
+    ? "המילון זיהה מילים שאין להן תרגום. כתבו תרגום פעם אחת — הוא יישמר אצלכם ויחול גם בשורות הבאות. מילה שכבר יש לה תרגום במילון מתמלאת לבד."
+    : "אין בסוגיא זו מילים ארמיות חדשות שחסר להן תרגום. מילים שכבר מופיעות במילון מתמלאות לבד אחרי הוספת שורה.";
+  box.appendChild(hint);
+  if (missing.length) {
+    const table = document.createElement("table");
+    table.className = "word-grid";
+    table.innerHTML = "<thead><tr><th>ארמית</th><th>תרגום</th><th></th></tr></thead>";
+    const body = document.createElement("tbody");
+    missing.forEach(function (item) {
+      const tr = document.createElement("tr");
+      const a = document.createElement("td");
+      a.textContent = item.surface;
+      const b = document.createElement("td");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.setAttribute("data-missing-gloss", item.key);
+      input.setAttribute("aria-label", "תרגום ל" + item.surface);
+      input.placeholder = "כתבו תרגום בעברית";
+      input.style.width = "100%";
+      b.appendChild(input);
+      const c = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ghost-btn";
+      btn.textContent = "שמור תרגום";
+      btn.addEventListener("click", function () {
+        const val = input.value.trim();
+        if (!val) {
+          if (typeof showToast === "function") showToast("כתבו תרגום ואז שמרו");
+          return;
+        }
+        btn.disabled = true;
+        saveTeacherGloss(item.surface, val).then(function (mode) {
+          if (typeof showToast === "function") {
+            showToast(mode === "shared"
+              ? "נשמר במילון, וגם באתר לכל המשתמשים"
+              : "נשמר במילון אצלכם. יישאר גם אחרי רענון");
+          }
+          const parent = box.parentNode;
+          if (parent) renderMissingGlossPanel(parent);
+        }).catch(function () {
+          btn.disabled = false;
+          if (typeof showToast === "function") showToast("השמירה נכשלה");
+        });
+      });
+      c.appendChild(btn);
+      tr.appendChild(a); tr.appendChild(b); tr.appendChild(c);
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "missing-empty";
+    empty.textContent = "הכול מעודכן.";
+    box.appendChild(empty);
+  }
+  const details = host.querySelector(".editor-details");
+  if (details) host.insertBefore(box, details);
+  else host.appendChild(box);
+}
+
 function applyLexiconTokens(host, sid) {
   const pack = window.LEXICON && window.LEXICON.sugyot && window.LEXICON.sugyot[sid];
   if (!pack || !pack.tokens) return false;
@@ -6475,7 +6927,12 @@ function applyGlossTooltips(host) {
     attachGloss(g);
   });
   const sid = typeof quizSugya !== "undefined" ? quizSugya : "";
-  if (host.id === "sugyaGemara" && lexiconMode(sid) === "new" && applyLexiconTokens(host, sid)) {
+  if (host.id === "sugyaGemara" && lexiconMode(sid) === "new") {
+    applyLexiconTokens(host, sid);
+    host.querySelectorAll(".gw").forEach(wireOpen);
+  }
+  if (typeof applyDictionaryGlosses === "function") {
+    applyDictionaryGlosses(host, sid);
     host.querySelectorAll(".gw").forEach(wireOpen);
     return;
   }
@@ -8164,6 +8621,9 @@ function setEditorView(mode, src) {
   else renderEditorQuiz();
 }
 function persistAndRefresh() {
+  if (editSugyaId && typeof syncAramaicFromChangedRows === "function") {
+    syncAramaicFromChangedRows(editSugyaId);
+  }
   saveContentEdits();
   ensureDhZones();
   saveZones();
@@ -8407,17 +8867,14 @@ function renderLexiconGlossEditor(host) {
 }
 // מעדכן את הטולטיפים שכבר מוצגים, בלי לבנות את הדף מחדש.
 function refreshGlossTips() {
-  const sid = typeof quizSugya !== "undefined" ? quizSugya : "";
-  const pack = window.LEXICON && window.LEXICON.sugyot && window.LEXICON.sugyot[sid];
   const host = document.getElementById("sugyaGemara");
-  if (!pack || !host || lexiconMode(sid) !== "new") return;
-  const bySurface = {};
-  (pack.tokens || []).forEach(function (t) { bySurface[t.surface] = t; });
+  if (!host) return;
   host.querySelectorAll(".gw").forEach(function (el) {
     const tip = el.querySelector(":scope > i");
     const word = el.firstChild && el.firstChild.nodeType === 3 ? el.firstChild.nodeValue : "";
-    const tok = bySurface[word];
-    if (tip && tok) tip.textContent = glossFor(tok);
+    if (!tip || !word) return;
+    const he = lookupGloss(word);
+    if (he) tip.textContent = he;
   });
 }
 if (window.TefillinStore) {
@@ -8625,6 +9082,7 @@ function renderEditorGemara(host) {
     if (fresh) fresh.querySelector(".tag").focus();
   });
 
+  if (typeof renderMissingGlossPanel === "function") renderMissingGlossPanel(host);
   const details = document.createElement("details");
   details.className = "editor-details";
   if (editFocusAramaic) {
