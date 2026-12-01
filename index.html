@@ -1817,6 +1817,11 @@
     }
     .missing-gloss-editor .hint { margin: 0 0 10px; }
     .missing-gloss-editor .missing-empty { margin: 0; color: #6b6460; font-weight: 600; }
+    .missing-gloss-editor .export-row {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px;
+    }
+    .missing-gloss-editor .export-hint { margin: 0; font-size: 0.85rem; color: #6b6460; }
+
     .editor-details { margin-top: 16px; border-top: 1px dashed #e4dccf; padding-top: 12px; }
     .editor-details summary {
       cursor: pointer; font-weight: 800; color: #6b6460; font-size: 0.9rem;
@@ -6407,6 +6412,107 @@ function saveTeacherWordDict() {
     localStorage.setItem(wordDictStorageKey(), JSON.stringify({ items: window.TEACHER_WORD_DICT || {} }));
   } catch (e) {}
 }
+const SHARED_LEXICON_LOCAL = "data/aramaic-lexicon.json";
+const SHARED_LEXICON_REMOTE = [
+  "https://cdn.jsdelivr.net/gh/YH-EDU/aramaic-lexicon@main/aramaic-lexicon.json",
+  "https://yh-edu.github.io/aramaic-lexicon/aramaic-lexicon.json",
+  "https://raw.githubusercontent.com/YH-EDU/aramaic-lexicon/main/aramaic-lexicon.json"
+];
+window.SHARED_ARAMAIC_LEXICON = window.SHARED_ARAMAIC_LEXICON || null;
+function preferredSharedTranslation(entry) {
+  const list = (entry && entry.translations) || [];
+  if (!list.length) return "";
+  let pick = list[0];
+  for (let i = 0; i < list.length; i++) {
+    const src = (list[i] && list[i].sources) || [];
+    if (src.indexOf("sugyot") >= 0) { pick = list[i]; break; }
+  }
+  return String((pick && pick.he) || "").trim();
+}
+function mergeSharedLexiconIntoMap(map) {
+  const doc = window.SHARED_ARAMAIC_LEXICON;
+  if (!doc || !Array.isArray(doc.entries)) return;
+  doc.entries.forEach(function (entry) {
+    const he = preferredSharedTranslation(entry);
+    if (entry.key && he) addDictEntry(map, entry.key, he, 0);
+    (entry.vocalized || []).forEach(function (v) {
+      if (v && he) addDictEntry(map, v, he, 0);
+    });
+    (entry.forms || []).forEach(function (f) {
+      if (!f || !f.key) return;
+      const formHe = String(f.he || he || "").trim();
+      if (formHe) addDictEntry(map, f.key, formHe, 0);
+      if (f.vocalized && formHe) addDictEntry(map, f.vocalized, formHe, 0);
+    });
+  });
+}
+function applySharedLexicon(data, via) {
+  if (!data || !Array.isArray(data.entries)) return false;
+  window.SHARED_ARAMAIC_LEXICON = data;
+  window.SHARED_ARAMAIC_LEXICON_VIA = via || "";
+  invalidateWordDict();
+  shippedUnglossedCache = null;
+  const host = document.getElementById("sugyaGemara");
+  if (host && typeof fillSugyaGemaraDom === "function" && typeof quizSugya !== "undefined" && quizSugya) {
+    try { fillSugyaGemaraDom(); } catch (e) {}
+  }
+  return true;
+}
+function fetchLexiconJson(url) {
+  return fetch(url, { cache: "no-cache" }).then(function (res) {
+    if (!res.ok) throw new Error("http " + res.status);
+    return res.json();
+  });
+}
+function loadSharedLexicon() {
+  function tryRemote() {
+    return SHARED_LEXICON_REMOTE.reduce(function (p, url) {
+      return p.catch(function () { return fetchLexiconJson(url); });
+    }, Promise.reject()).then(function (data) {
+      applySharedLexicon(data, "remote");
+      return data;
+    });
+  }
+  return fetchLexiconJson(SHARED_LEXICON_LOCAL).then(function (data) {
+    applySharedLexicon(data, "local");
+    return tryRemote().catch(function () { return data; });
+  }).catch(function () {
+    return tryRemote().catch(function () { return null; });
+  });
+}
+function teacherDictExportPayload() {
+  const items = {};
+  Object.keys(window.TEACHER_WORD_DICT || {}).forEach(function (k) {
+    const he = String(window.TEACHER_WORD_DICT[k] || "").trim();
+    if (k && he) items[k] = he;
+  });
+  return {
+    source: "sugyot-teacher-dict",
+    exported: (new Date()).toISOString(),
+    items: items
+  };
+}
+function exportTeacherDictForIncoming() {
+  const payload = teacherDictExportPayload();
+  const keys = Object.keys(payload.items);
+  if (!keys.length) {
+    if (typeof showToast === "function") showToast("אין עדיין תרגומים חדשים לייצוא");
+    return null;
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" });
+  const a = document.createElement("a");
+  const day = (new Date()).toISOString().slice(0, 10);
+  a.href = URL.createObjectURL(blob);
+  a.download = "teacher-dict-" + day + ".json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500);
+  if (typeof showToast === "function") {
+    showToast("הקובץ ירד. הניחו אותו בתיקיית incoming של מאגר המילים הארמי");
+  }
+  return payload;
+}
 function addDictEntry(map, ar, he, prio) {
   const key = dictLookupKey(ar);
   he = String(he || "").trim();
@@ -6419,6 +6525,7 @@ function addDictEntry(map, ar, he, prio) {
 function wordDictionary() {
   if (wordDictCache) return wordDictCache;
   const map = {};
+  mergeSharedLexiconIntoMap(map);
   if (window.LEXICON && window.LEXICON.sugyot) {
     Object.keys(window.LEXICON.sugyot).forEach(function (id) {
       const pack = window.LEXICON.sugyot[id];
@@ -6791,6 +6898,20 @@ function renderMissingGlossPanel(host) {
     empty.textContent = "הכול מעודכן.";
     box.appendChild(empty);
   }
+  const exportRow = document.createElement("div");
+  exportRow.className = "export-row";
+  const exportBtn = document.createElement("button");
+  exportBtn.type = "button";
+  exportBtn.className = "ghost-btn";
+  exportBtn.id = "exportTeacherDictBtn";
+  exportBtn.textContent = "ייצוא תרגומים חדשים למאגר";
+  exportBtn.addEventListener("click", function () { exportTeacherDictForIncoming(); });
+  const exportHint = document.createElement("p");
+  exportHint.className = "export-hint";
+  exportHint.textContent = "הקובץ מיועד לתיקיית incoming במאגר המילים הארמי המשותף. התרגומים אצלכם נשמרים גם בלי לייצא.";
+  exportRow.appendChild(exportBtn);
+  exportRow.appendChild(exportHint);
+  box.appendChild(exportRow);
   const details = host.querySelector(".editor-details");
   if (details) host.insertBefore(box, details);
   else host.appendChild(box);
@@ -8883,6 +9004,7 @@ if (window.TefillinStore) {
     if (typeof refreshGlossTips === "function") refreshGlossTips();
   });
 }
+if (typeof loadSharedLexicon === "function") loadSharedLexicon();
 function renderEditorParts() {
   renderEditorContent();
 }
