@@ -2447,6 +2447,10 @@
       background: #fff;
     }
     .aid-loading { margin: 40px auto; font-weight: 700; color: #5a4718; }
+    .aid-show-stage.is-html { padding: 0; align-items: stretch; background: #efe6d4; overflow: hidden; }
+    .aid-show-stage iframe.aid-html-frame { display: block; width: 100%; height: 100%; border: 0; background: #efe6d4; }
+    #aidShow.is-html-aid #aidZoomOut, #aidShow.is-html-aid #aidZoomIn, #aidShow.is-html-aid #aidZoomReadout,
+    #aidShow.is-html-aid #aidWriteBtn, #aidShow.is-html-aid #aidDrawBtn { display: none; }
 
   </style>
 </head>
@@ -10792,6 +10796,10 @@ document.getElementById("aidFsBtn").addEventListener("click", function () {
   setFullscreen(on);
 });
 document.getElementById("fsExitChip").addEventListener("click", function () { setFullscreen(false); });
+window.addEventListener("message", function (event) {
+  if (event.origin !== location.origin || !event.data || event.data.type !== "aid-html-close") return;
+  if (typeof closeAidShow === "function" && document.getElementById("aidShow").classList.contains("is-open")) closeAidShow();
+});
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") {
     if (document.getElementById("aidShow") && document.getElementById("aidShow").classList.contains("is-open")) {
@@ -10952,6 +10960,7 @@ var KIND_ROLE = {
 };
 function kindOf(row) {
   if (row && row.type === "quote") return "ציטוט";
+  if (row && row.type === "html") return "עזר אינטראקטיבי";
   if (row && (row.type === "link" || row.kind === "קישור לאתר")) return "קישור לאתר";
   if (row && (row.type === "lomda" || row.kind === "לומדה" || row.role === "לומדות")) return "לומדה";
   if (row && row.kind) return row.kind;
@@ -11056,8 +11065,8 @@ function closeAidShow() {
   if (!stage) return;
   stage.querySelectorAll("video").forEach(function (v) { try { v.pause(); } catch (e) {} });
   stage.innerHTML = "";
-  stage.classList.remove("is-quote");
-  document.getElementById("aidShow").classList.remove("is-open", "can-print-aid");
+  stage.classList.remove("is-quote", "is-html");
+  document.getElementById("aidShow").classList.remove("is-open", "can-print-aid", "is-html-aid");
   if (typeof syncOverlayLock === "function") syncOverlayLock();
   mountDafNotes();
 }
@@ -11251,8 +11260,18 @@ function openAid(row) {
   document.getElementById("aidShowTitle").textContent = row.name || "עזר";
   stage.innerHTML = "";
   stage.classList.toggle("is-quote", row.type === "quote");
+  stage.classList.toggle("is-html", row.type === "html");
+  document.getElementById("aidShow").classList.toggle("is-html-aid", row.type === "html");
   syncPrintButton(row);
-  if (row.type === "quote") {
+  if (row.type === "html" && row.file) {
+    var hframe = document.createElement("iframe");
+    hframe.className = "aid-html-frame";
+    hframe.title = row.name || "עזר אינטראקטיבי";
+    hframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    hframe.setAttribute("allowfullscreen", "");
+    hframe.src = row.file;
+    stage.appendChild(hframe);
+  } else if (row.type === "quote") {
     aidZoom = 1;
     var board = document.createElement("div");
     board.className = "aid-quote" + (quoteIsProse(row.text) ? " is-prose" : "");
@@ -11790,6 +11809,11 @@ function renderAids() {
         host.textContent = urlHost(row.url) || (row.type === "lomda" ? "לומדה" : "קישור");
         box.appendChild(host);
         card.appendChild(box);
+      } else if (row.type === "html" && row.poster) {
+        var hthumb = document.createElement("img");
+        hthumb.alt = "";
+        hthumb.src = row.poster;
+        card.appendChild(hthumb);
       } else if (row.pages && row.pages[0]) {
         var img = document.createElement("img");
         img.alt = "";
