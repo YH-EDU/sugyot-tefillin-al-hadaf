@@ -11734,7 +11734,7 @@ function renderAids() {
         if (!isAidOwner()) return;
         var done = function () { renderAids(); };
         if (row.cloud || row.browserOnly) {
-          YHAccounts.deleteAid(row.id).then(done).catch(function () {
+          YHAccounts.deleteAid(row.id, row.docPath).then(done).catch(function () {
             showToast("המחיקה נכשלה");
             done();
           });

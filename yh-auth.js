@@ -1,9 +1,10 @@
 /* Shared YH-EDU accounts + aids. Copy this file unchanged into every site.
    Site id comes from window.YH_SITE ('tefillin' | 'kiddushin' | 'berakhot').
-   Writes (profile, aids, storage, migration) are only for the owner account.
+   Writes (profile, aids, storage, migration) are only for an owner account.
+   Either owner may delete any aid, using that aid's real document path.
    Every signed-in Google user can read aids via collectionGroup('aids'). */
 (function (global) {
-  var OWNER_EMAIL = "yosefyotam@gmail.com";
+  var OWNER_EMAILS = ["yosefyotam@gmail.com", "1003870383@jerschools.org.il"];
   // TODO: Later, optionally add a stronger custom password / additional sign-in step on top of Google sign-in. Not urgent.
   var SITES = { tefillin: 1, kiddushin: 1, berakhot: 1 };
   var TYPES = { youtube: 1, link: 1, lomda: 1, quote: 1, html: 1, pages: 1, video: 1, file: 1, "lomda-zip": 1 };
@@ -20,6 +21,7 @@
   var storage = null;
   var fb = null;
   var adminCache = { uid: "", value: false };
+  var aidPaths = {};
   var indexToasted = false;
   var readySettled = false;
   var readyResolve;
@@ -52,9 +54,15 @@
     markReady();
   }
   function isOwner() {
-    if (!current) return false;
+    if (!current || current.emailVerified !== true) return false;
     var email = String(current.email || "").toLowerCase();
-    return email === OWNER_EMAIL && current.emailVerified === true;
+    for (var i = 0; i < OWNER_EMAILS.length; i++) {
+      if (email === OWNER_EMAILS[i]) return true;
+    }
+    return false;
+  }
+  function rememberAidPath(id, path) {
+    if (id && path) aidPaths[String(id)] = path;
   }
   function user() {
     if (!current) return null;
@@ -86,9 +94,14 @@
     lsSet(key, JSON.stringify(list));
   }
   function claimedNames() {
-    if (!current) return [];
-    var list = readJson("yh-claimed:" + current.uid);
-    return Array.isArray(list) ? list : [];
+    var list = [];
+    if (current) {
+      var own = readJson("yh-claimed:" + current.uid);
+      if (Array.isArray(own)) list = list.concat(own);
+    }
+    var shared = readJson("yh-claimed-browser");
+    if (Array.isArray(shared)) list = list.concat(shared);
+    return list;
   }
   function pageFile(n) {
     var s = String(n);
@@ -444,6 +457,7 @@
       legacyId: data.legacyId || "",
       personal: true,
       cloud: true,
+      docPath: snap.ref.path,
       ownerUid: parts.length >= 2 ? parts[1] : ""
     };
   }
@@ -527,6 +541,7 @@
       if (snap) {
         snap.forEach(function (d) {
           var row = fromDoc(d);
+          rememberAidPath(row.id, row.docPath);
           if (row.site !== site || !matches(row, filter)) return;
           rows.push(row);
         });
@@ -597,6 +612,7 @@
       legacyId: data.legacyId || "",
       personal: true,
       cloud: true,
+      docPath: "users/" + current.uid + "/aids/" + id,
       ownerUid: current.uid
     };
   }
@@ -615,6 +631,8 @@
     var data = buildData(site, row, extra);
     return fb.setDoc(ref, data).then(function () {
       var view = viewFromWrite(ref.id, data);
+      view.docPath = ref.path || view.docPath;
+      rememberAidPath(view.id, view.docPath);
       if (row.file) view.file = row.file;
       if (row.fileBlob) view.fileBlob = row.fileBlob;
       return view;
@@ -735,7 +753,7 @@
       return fb.deleteObject(fb.ref(storage, path)).catch(function () {});
     }));
   }
-  function deleteAid(id) {
+  function deleteAid(id, docPath) {
     return readyPromise.then(function () {
       if (!isOwner()) return Promise.reject(new Error("owner"));
       id = String(id || "");
@@ -745,7 +763,12 @@
         hideLegacy(id);
         return Promise.resolve();
       }
-      var ref = fb.doc(db, "users", current.uid, "aids", id);
+      var path = String(docPath || aidPaths[id] || "");
+      if (!/^users\/[^/]+\/aids\/[^/]+$/.test(path)) {
+        hideLegacy(id);
+        return Promise.resolve();
+      }
+      var ref = fb.doc(db, path);
       return fb.getDoc(ref).then(function (snap) {
         if (!snap.exists()) {
           hideLegacy(id);
@@ -834,13 +857,27 @@
       return ids;
     });
   }
+  function filesPending(uid) {
+    return lsGet("yh-files-pending-browser") === "1" || (uid && lsGet("yh-files-pending:" + uid) === "1");
+  }
+  function rememberClaimed(names) {
+    var prev = current ? readJson("yh-claimed:" + current.uid) : [];
+    var shared = readJson("yh-claimed-browser");
+    var set = {};
+    (Array.isArray(prev) ? prev : []).concat(Array.isArray(shared) ? shared : []).concat(names || []).forEach(function (name) {
+      if (name) set[name] = true;
+    });
+    var list = Object.keys(set);
+    if (current) lsSet("yh-claimed:" + current.uid, JSON.stringify(list));
+    lsSet("yh-claimed-browser", JSON.stringify(list));
+  }
   function needsMigration() {
     return readyPromise.then(function () {
       if (!isOwner() || offlineMode || !db || !fb) return false;
       var uid = current.uid;
-      var flagged = lsGet("yh-migrated:" + uid) === "1";
-      var pending = lsGet("yh-files-pending:" + uid) === "1";
-      if (flagged && !(storageOn() && pending)) return false;
+      var pending = filesPending(uid);
+      if (lsGet("yh-legacy-done") === "1" && !(storageOn() && pending)) return false;
+      if (lsGet("yh-migrated:" + uid) === "1" && !(storageOn() && pending)) return false;
       return fb.getDoc(fb.doc(db, "users", uid)).then(function (snap) {
         var migratedAt = snap.exists() && snap.data() && snap.data().migratedAt;
         if (migratedAt && !(storageOn() && pending)) return false;
@@ -894,17 +931,19 @@
         });
         return chain.then(function () {
           var names = Object.keys(want);
-          var prev = readJson("yh-claimed:" + current.uid);
-          var set = {};
-          (Array.isArray(prev) ? prev : []).concat(names).forEach(function (name) { if (name) set[name] = true; });
-          if (pending > 0) lsSet("yh-claimed:" + current.uid, JSON.stringify(Object.keys(set)));
+          if (pending > 0 || failed === 0) rememberClaimed(names);
           if (failed > 0) return { migrated: migrated, pendingFiles: pending, failed: failed };
-          lsSet("yh-claimed:" + current.uid, JSON.stringify(Object.keys(set)));
-          if (pending > 0) lsSet("yh-files-pending:" + current.uid, "1");
-          else {
-            try { localStorage.removeItem("yh-files-pending:" + current.uid); } catch (e) {}
+          if (pending > 0) {
+            lsSet("yh-files-pending:" + current.uid, "1");
+            lsSet("yh-files-pending-browser", "1");
+          } else {
+            try {
+              localStorage.removeItem("yh-files-pending:" + current.uid);
+              localStorage.removeItem("yh-files-pending-browser");
+            } catch (e) {}
           }
           lsSet("yh-migrated:" + current.uid, "1");
+          lsSet("yh-legacy-done", "1");
           return setMigratedAt().then(function () { return { migrated: migrated, pendingFiles: pending, failed: 0 }; });
         });
         });
