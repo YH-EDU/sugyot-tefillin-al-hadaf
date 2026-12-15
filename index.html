@@ -11388,13 +11388,8 @@ function showLogin(clearSession) {
 var migrateOffered = false;
 function offerMigration() {
   if (migrateOffered || !window.YHAccounts || !YHAccounts.isOwner || !YHAccounts.isOwner()) return;
-  var u = YHAccounts.user();
-  if (!u) return;
-  try { if (sessionStorage.getItem("yh-migrate-later:" + u.uid) === "1") return; } catch (e) {}
-  YHAccounts.needsMigration().then(function (need) {
-    if (!need) return null;
-    return YHAccounts.scanLegacy();
-  }).then(function (accounts) {
+  if (!YHAccounts.user()) return;
+  YHAccounts.planMigration().then(function (accounts) {
     if (!accounts || !accounts.length) return;
     migrateOffered = true;
     var list = document.getElementById("migrateList");
@@ -11916,10 +11911,7 @@ document.getElementById("migrateGo").onclick = function () {
   }).catch(function () { showToast("ההעברה נכשלה"); });
 };
 document.getElementById("migrateLater").onclick = function () {
-  try {
-    var u = YHAccounts.user();
-    if (u) sessionStorage.setItem("yh-migrate-later:" + u.uid, "1");
-  } catch (e) {}
+  if (window.YHAccounts && YHAccounts.dismissMigration) YHAccounts.dismissMigration();
   closeMigration();
 };
 if (window.YHAccounts && YHAccounts.ready) {

@@ -857,8 +857,50 @@
       return ids;
     });
   }
-  function filesPending(uid) {
-    return lsGet("yh-files-pending-browser") === "1" || (uid && lsGet("yh-files-pending:" + uid) === "1");
+  function clearFilePending() {
+    try {
+      if (current) localStorage.removeItem("yh-files-pending:" + current.uid);
+      localStorage.removeItem("yh-files-pending-browser");
+    } catch (e) {}
+  }
+  function aidKey(item) {
+    return [
+      item.site || "",
+      item.sugya || "",
+      item.perek != null ? String(item.perek) : "",
+      item.mish != null ? String(item.mish) : "",
+      String(item.name || "").trim(),
+      item.youtubeId || "",
+      item.url || "",
+      item.type === "quote" ? String(item.text || "").slice(0, 120) : ""
+    ].join("\n");
+  }
+  function cloudSeen() {
+    if (!db || !fb) return Promise.resolve(null);
+    return Promise.all(["tefillin", "kiddushin", "berakhot"].map(querySite)).then(function (snaps) {
+      if (snaps.some(function (snap) { return !snap; })) return null;
+      var seen = { legacy: {}, keys: {} };
+      snaps.forEach(function (snap) {
+        snap.forEach(function (d) {
+          var data = d.data() || {};
+          if (data.legacyId) seen.legacy[data.legacyId] = true;
+          seen.keys[aidKey(data)] = true;
+        });
+      });
+      return seen;
+    });
+  }
+  function alreadyInCloud(item, seen) {
+    if (!seen) return false;
+    if (item.legacyId && seen.legacy[item.legacyId]) return true;
+    return !!seen.keys[aidKey(item)];
+  }
+  function markMigrationDone() {
+    if (!current) return;
+    lsSet("yh-migrated:" + current.uid, "1");
+    lsSet("yh-legacy-done", "1");
+    clearFilePending();
+    setMigratedAt();
   }
   function rememberClaimed(names) {
     var prev = current ? readJson("yh-claimed:" + current.uid) : [];
@@ -872,17 +914,51 @@
     lsSet("yh-claimed-browser", JSON.stringify(list));
   }
   function needsMigration() {
+    return planMigration().then(function (accounts) { return !!(accounts && accounts.length); });
+  }
+  function dismissMigration() {
+    lsSet("yh-migrate-dismissed", "1");
+    clearFilePending();
+  }
+  function planMigration() {
     return readyPromise.then(function () {
-      if (!isOwner() || offlineMode || !db || !fb) return false;
+      if (!isOwner() || offlineMode || !db || !fb) return [];
+      if (lsGet("yh-migrate-dismissed") === "1") return [];
       var uid = current.uid;
-      var pending = filesPending(uid);
-      if (lsGet("yh-legacy-done") === "1" && !(storageOn() && pending)) return false;
-      if (lsGet("yh-migrated:" + uid) === "1" && !(storageOn() && pending)) return false;
+      if (lsGet("yh-legacy-done") === "1" || lsGet("yh-migrated:" + uid) === "1") {
+        clearFilePending();
+        return [];
+      }
       return fb.getDoc(fb.doc(db, "users", uid)).then(function (snap) {
-        var migratedAt = snap.exists() && snap.data() && snap.data().migratedAt;
-        if (migratedAt && !(storageOn() && pending)) return false;
-        return true;
-      }).catch(function () { return false; });
+        if (snap.exists() && snap.data() && snap.data().migratedAt) {
+          lsSet("yh-legacy-done", "1");
+          lsSet("yh-migrated:" + uid, "1");
+          clearFilePending();
+          return [];
+        }
+        return Promise.all([scanLegacy(), cloudSeen()]).then(function (pair) {
+          var seen = pair[1];
+          if (!seen) return [];
+          var left = (pair[0] || []).map(function (account) {
+            var items = (account.items || []).filter(function (item) { return !alreadyInCloud(item, seen); });
+            if (!items.length) return null;
+            var fileCount = 0;
+            items.forEach(function (item) { if (item.fileLike) fileCount += 1; });
+            return {
+              username: account.username,
+              name: account.name,
+              count: items.length,
+              fileCount: fileCount,
+              items: items
+            };
+          }).filter(Boolean);
+          if (!left.length) {
+            markMigrationDone();
+            return [];
+          }
+          return left;
+        });
+      }).catch(function () { return []; });
     });
   }
   function migrateLegacy(usernames) {
@@ -962,6 +1038,8 @@
       fb = {
         initializeApp: mods[0].initializeApp,
         getAuth: mods[1].getAuth,
+        setPersistence: mods[1].setPersistence,
+        browserLocalPersistence: mods[1].browserLocalPersistence,
         GoogleAuthProvider: mods[1].GoogleAuthProvider,
         signInWithPopup: mods[1].signInWithPopup,
         signInWithRedirect: mods[1].signInWithRedirect,
@@ -1008,7 +1086,10 @@
         fb.connectFirestoreEmulator(db, "127.0.0.1", 8080);
         if (storage) fb.connectStorageEmulator(storage, "127.0.0.1", 9199);
       }
-      return fb.getRedirectResult(auth).catch(function () {});
+      // Keep Google sign-in across Chrome restarts (same origin: yh-edu.github.io).
+      return fb.setPersistence(auth, fb.browserLocalPersistence).catch(function () {}).then(function () {
+        return fb.getRedirectResult(auth).catch(function () {});
+      });
     }).then(function () {
       if (!auth || !fb) { failOffline(); return; }
       fb.onAuthStateChanged(auth, function (next) {
@@ -1037,7 +1118,9 @@
     offline: function () { return offlineMode; },
     scanLegacy: scanLegacy,
     migrateLegacy: migrateLegacy,
-    needsMigration: needsMigration
+    needsMigration: needsMigration,
+    planMigration: planMigration,
+    dismissMigration: dismissMigration
   };
   boot();
 })(window);
