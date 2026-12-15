@@ -1038,6 +1038,8 @@
       fb = {
         initializeApp: mods[0].initializeApp,
         getAuth: mods[1].getAuth,
+        setPersistence: mods[1].setPersistence,
+        browserLocalPersistence: mods[1].browserLocalPersistence,
         GoogleAuthProvider: mods[1].GoogleAuthProvider,
         signInWithPopup: mods[1].signInWithPopup,
         signInWithRedirect: mods[1].signInWithRedirect,
@@ -1084,7 +1086,10 @@
         fb.connectFirestoreEmulator(db, "127.0.0.1", 8080);
         if (storage) fb.connectStorageEmulator(storage, "127.0.0.1", 9199);
       }
-      return fb.getRedirectResult(auth).catch(function () {});
+      // Keep Google sign-in across Chrome restarts (same origin: yh-edu.github.io).
+      return fb.setPersistence(auth, fb.browserLocalPersistence).catch(function () {}).then(function () {
+        return fb.getRedirectResult(auth).catch(function () {});
+      });
     }).then(function () {
       if (!auth || !fb) { failOffline(); return; }
       fb.onAuthStateChanged(auth, function (next) {
