@@ -471,10 +471,55 @@
       ownerUid: parts.length >= 2 ? parts[1] : ""
     };
   }
+
+  /* In-memory caches: the cloud list per user+site and Storage download URLs.
+     Cleared when this tab saves/deletes an aid, and when the signed-in user changes. */
+  var cloudListCache = {};
+  var cloudListInflight = {};
+  var downloadUrlCache = {};
+  var CLOUD_CACHE_MS = 120000;
+  function clearAidCaches() { cloudListCache = {}; cloudListInflight = {}; downloadUrlCache = {}; }
+  function cachedCloudList(key, loader) {
+    var hit = cloudListCache[key];
+    if (hit && Date.now() - hit.at < CLOUD_CACHE_MS) return Promise.resolve(hit.rows);
+    if (cloudListInflight[key]) return cloudListInflight[key];
+    var job = loader().then(function (rows) {
+      if (cloudListInflight[key] === job) {
+        if (rows) cloudListCache[key] = { at: Date.now(), rows: rows };
+        delete cloudListInflight[key];
+      }
+      return rows;
+    }, function (err) {
+      if (cloudListInflight[key] === job) delete cloudListInflight[key];
+      throw err;
+    });
+    cloudListInflight[key] = job;
+    return job;
+  }
+  function cachedDownloadUrl(path, loader) {
+    if (downloadUrlCache[path]) return downloadUrlCache[path];
+    var job = loader().then(function (url) {
+      if (!url) delete downloadUrlCache[path];
+      return url;
+    }, function (err) { delete downloadUrlCache[path]; throw err; });
+    downloadUrlCache[path] = job;
+    return job;
+  }
+  function wrapClear(name) {
+    var orig = global.YHAccounts[name];
+    if (typeof orig !== "function") return;
+    global.YHAccounts[name] = function () {
+      var out = orig.apply(this, arguments);
+      if (out && typeof out.then === "function") return out.then(function (v) { clearAidCaches(); return v; }, function (e) { clearAidCaches(); throw e; });
+      clearAidCaches();
+      return out;
+    };
+  }
+
   function attachStorage(row) {
     if (!storageOn() || !storage || !fb || !row.storagePath) return Promise.resolve(row);
     var folder = row.storagePath.replace(/\/[^/]+$/, "");
-    function urlOf(path) { return fb.getDownloadURL(fb.ref(storage, path)); }
+    function urlOf(path) { return cachedDownloadUrl(path, function () { return fb.getDownloadURL(fb.ref(storage, path)); }); }
     if (row.type === "html" && !row.html) {
       return urlOf(row.storagePath).then(function (url) {
         return fetch(url).then(function (res) { return res.blob(); }).then(function (blob) {
@@ -505,7 +550,7 @@
          { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
          { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
      ] } */
-  function querySite(site) {
+  function querySiteFresh(site) {
     var q = fb.query(fb.collectionGroup(db, "aids"), fb.where("site", "==", site));
     return fb.getDocs(q).catch(function (err) {
       if (isOwner() && !indexToasted && err && err.code === "failed-precondition") {
@@ -513,6 +558,17 @@
         toast("חסר אינדקס ב-Firestore לעזרים");
       }
       return null;
+    });
+  }
+  function querySite(site) {
+    var uid = current && current.uid;
+    return cachedCloudList(uid + "|" + site, function () {
+      return querySiteFresh(site).then(function (snap) {
+        if (!snap) return null;
+        var docs = [];
+        snap.forEach(function (d) { docs.push(d); });
+        return { forEach: function (cb) { docs.forEach(cb); } };
+      });
     });
   }
   function localVisible(site, filter, allUsers) {
@@ -850,6 +906,7 @@
     });
   }
   function signOutUser() {
+    clearAidCaches();
     adminCache = { uid: "", value: false };
     current = null;
     if (!auth || !fb) return Promise.resolve();
@@ -1118,6 +1175,7 @@
     }).then(function () {
       if (!auth || !fb) { failOffline(); return; }
       fb.onAuthStateChanged(auth, function (next) {
+        if ((next && next.uid) !== (current && current.uid)) clearAidCaches();
         current = next || null;
         adminCache = { uid: "", value: false };
         if (current) {
@@ -1147,5 +1205,6 @@
     planMigration: planMigration,
     dismissMigration: dismissMigration
   };
+  ["addAid", "deleteAid", "signOut"].forEach(wrapClear);
   boot();
 })(window);
