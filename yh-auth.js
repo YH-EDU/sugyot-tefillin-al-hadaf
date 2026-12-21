@@ -670,13 +670,28 @@
       return idbPut(rec).then(function () { return hydrateLocal(rec); });
     });
   }
+  function htmlContentType(name, type) {
+    if (/\.html?$/i.test(String(name || "")) && (!type || type === "application/octet-stream")) return "text/html";
+    return type;
+  }
+  function htmlTyped(blob, name) {
+    if (blob && /\.html?$/i.test(String(name || "")) && (!blob.type || blob.type === "application/octet-stream")) {
+      try { return blob.slice(0, blob.size, "text/html"); } catch (e) {}
+    }
+    return blob;
+  }
+  // Firestore counts UTF-16 code units (max 700000); keep a margin.
+  function htmlFitsDoc(html) {
+    return utf8Size(html) <= HTML_MAX && String(html).length <= 690000;
+  }
+
   function putStorage(site, row, blob, pages, contentType) {
     var ref = fb.doc(fb.collection(db, "users", current.uid, "aids"));
     var folder = "users/" + current.uid + "/aids/" + ref.id;
     var originalName = safeFileName((blob && blob.name) || row.name || "file");
     var originalPath = folder + "/" + originalName;
     var uploads = [
-      fb.uploadBytes(fb.ref(storage, originalPath), blob, { contentType: contentType || (blob && blob.type) || "application/octet-stream" })
+      fb.uploadBytes(fb.ref(storage, originalPath), htmlTyped(blob, originalName), { contentType: htmlContentType(originalName, contentType || (blob && blob.type)) || "application/octet-stream" })
     ];
     (pages || []).forEach(function (page, index) {
       if (!page) return;
@@ -716,7 +731,7 @@
       row = Object.assign({}, row || {});
       if (file && isHtmlFile(file) && file.size <= HTML_MAX) {
         return readText(file).then(function (html) {
-          if (utf8Size(html) <= HTML_MAX) {
+          if (htmlFitsDoc(html)) {
             row.type = "html";
             row.html = html;
             if (!row.name) row.name = file.name || "עזר";
