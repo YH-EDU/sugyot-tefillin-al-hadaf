@@ -64,9 +64,19 @@
   function rememberAidPath(id, path) {
     if (id && path) aidPaths[String(id)] = path;
   }
+
+  function photoOf(u) {
+    if (!u) return "";
+    if (u.photoURL) return u.photoURL;
+    var list = u.providerData || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].photoURL) return list[i].photoURL;
+    }
+    return "";
+  }
   function user() {
     if (!current) return null;
-    return { uid: current.uid, name: current.displayName || "", email: current.email || "" };
+    return { uid: current.uid, name: current.displayName || "", email: current.email || "", photoURL: photoOf(current) };
   }
   function lsGet(key) {
     try { return global.localStorage.getItem(key); } catch (e) { return null; }
